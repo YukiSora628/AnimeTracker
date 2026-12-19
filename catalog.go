@@ -18,32 +18,50 @@ import (
 
 type Catalog struct {
 	Title, Weekday, Cover, Bangumi string
+	Premiere, Quarter              string
 	Total                          int
 	Fetched                        int64
 }
 
-// Only the public numeric series ID is reused. Never forward an RSS query,
-// subscriber token or subtitle group to the page or image server.
-func catalogPage(source string) string {
+func mikanFeedURL(source string) *url.URL {
 	u, err := url.Parse(source)
 	if err != nil || !validURL(source) || !strings.EqualFold(u.Path, "/RSS/Bangumi") {
-		return ""
+		return nil
 	}
-	host := strings.ToLower(u.Hostname())
-	switch host {
+	switch strings.ToLower(u.Hostname()) {
 	case "mikanani.kas.pub", "mikanani.me", "mikanime.tv", "mikanani.tv":
-	default:
-		return ""
+		return u
 	}
+	return nil
+}
+
+// Only the public numeric series ID is reused. Never forward an RSS query,
+// subscriber token or subtitle group to the page or image server.
+func catalogTarget(source string) (string, uint32) {
+	u := mikanFeedURL(source)
+	if u == nil {
+		return "", 0
+	}
+	var id uint32
 	for key, values := range u.Query() {
-		if strings.EqualFold(key, "bangumiId") && len(values) == 1 {
-			id, e := strconv.ParseUint(values[0], 10, 32)
-			if e == nil && id > 0 {
-				return fmt.Sprintf("https://%s/Home/Bangumi/%d", host, id)
+		if strings.EqualFold(key, "bangumiId") {
+			if id != 0 || len(values) != 1 {
+				return "", 0
+			}
+			id = mikanNumber(values[0])
+			if id == 0 {
+				return "", 0
 			}
 		}
 	}
-	return ""
+	return strings.ToLower(u.Hostname()), id
+}
+func catalogPage(source string) string {
+	host, id := catalogTarget(source)
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://%s/Home/Bangumi/%d", host, id)
 }
 func catalogKey(source string) string {
 	page := catalogPage(source)
@@ -62,14 +80,47 @@ func parseCatalog(reader io.Reader) (Catalog, string, error) {
 	if err != nil {
 		return Catalog{}, "", err
 	}
+	info := catalogSummary(doc)
+	poster := doc.Find(".bangumi-poster").First()
+	src := poster.AttrOr("data-src", poster.AttrOr("src", ""))
+	if m := posterURL.FindStringSubmatch(poster.AttrOr("style", "")); m != nil {
+		src = m[1]
+	}
+	if info.Title == "" && src == "" {
+		return Catalog{}, "", errors.New("未找到番剧资料")
+	}
+	return info, src, nil
+}
+
+// Mikan uses month/day/year. Keep the calendar date in its original timezone.
+func premiereDate(value string) (string, string) {
+	for _, layout := range []string{"1/2/2006", "2006-1-2", "2006/1/2", "2006年1月2日", "2006-1", "2006年1月"} {
+		if d, err := time.Parse(layout, value); err == nil && d.Year() >= 1000 {
+			if layout == "2006-1" || layout == "2006年1月" {
+				return d.Format("2006-01"), season(d)
+			}
+			return d.Format("2006-01-02"), season(d)
+		}
+	}
+	return "", ""
+}
+
+func catalogSummary(doc *goquery.Document) Catalog {
 	info := Catalog{Title: strings.TrimSpace(doc.Find(".bangumi-title").First().Text())}
 	doc.Find(".bangumi-info").Each(func(_ int, el *goquery.Selection) {
 		key, value, _ := strings.Cut(strings.ReplaceAll(el.Text(), "：", ":"), ":")
 		value = strings.TrimSpace(value)
-		switch strings.TrimSpace(key) {
+		key = strings.TrimSpace(key)
+		switch key {
 		case "放送日期", "放送日期/时间", "放送日期/時間":
 			if day, ok := strings.CutPrefix(value, "星期"); ok && len([]rune(day)) == 1 && strings.Contains("一二三四五六日天", day) {
 				info.Weekday = "周" + day
+				return
+			}
+			fallthrough
+		case "放送开始", "放送開始", "首播", "首播日期", "上映日期", "上映时间", "上映時間", "公开日期", "公開日期", "开播时间", "開播時間":
+			if date, q := premiereDate(value); q != "" && (info.Quarter == "" || key == "放送开始" || key == "放送開始") {
+				info.Premiere, info.Quarter = date, q
 			}
 		case "总集数", "總集數":
 			if total, e := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(value, "集"))); e == nil && total > 0 && total <= 999 {
@@ -80,15 +131,7 @@ func parseCatalog(reader io.Reader) (Catalog, string, error) {
 			info.Bangumi = m[1]
 		}
 	})
-	poster := doc.Find(".bangumi-poster").First()
-	src := poster.AttrOr("data-src", poster.AttrOr("src", ""))
-	if m := posterURL.FindStringSubmatch(poster.AttrOr("style", "")); m != nil {
-		src = m[1]
-	}
-	if info.Title == "" && src == "" {
-		return Catalog{}, "", errors.New("未找到番剧资料")
-	}
-	return info, src, nil
+	return info
 }
 func loadCatalog(c *http.Client, page string) (Catalog, error) {
 	res, err := c.Get(page)

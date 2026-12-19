@@ -55,6 +55,10 @@ func inside(root, path string) bool {
 	return e == nil && filepath.IsLocal(rel)
 }
 func resolveVideo(root, content string, n, offset int) (string, error) {
+	return resolveVideoForRule(root, content, n, Rule{Offset: offset})
+}
+func resolveVideoForRule(root, content string, n int, rule Rule) (string, error) {
+	localRule := Rule{Kind: rule.effectiveKind(), Offset: rule.Offset}
 	missing := errors.New("没有找到这一集的本地视频，请打开目录核对")
 	if !localPath(root) {
 		return "", missing
@@ -97,7 +101,7 @@ func resolveVideo(root, content string, n, offset int) (string, error) {
 			return nil
 		}
 		all = append(all, path)
-		num, reason := parseTitle(strings.TrimSuffix(d.Name(), filepath.Ext(path)), Rule{Offset: offset})
+		num, reason := parseTitle(strings.TrimSuffix(d.Name(), filepath.Ext(path)), localRule)
 		if reason == "" && num == n {
 			matches = append(matches, path)
 		}
@@ -167,7 +171,7 @@ func (a *App) media(op string, i Input) (any, error) {
 			content = t.Content
 		}
 	}
-	target, e := resolveVideo(root, content, i.Num, s.Offset)
+	target, e := resolveVideoForRule(root, content, i.Num, s.Rule)
 	if e != nil {
 		return nil, e
 	}

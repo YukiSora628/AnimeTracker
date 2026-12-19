@@ -12,6 +12,7 @@ import (
 
 type Input struct {
 	Rule
+	BangumiID            uint32
 	Config               Settings
 	ID, Preview, Action  string
 	Revision, Num, Index int
@@ -44,6 +45,16 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 }
 func (a *App) handle(op string, i Input) (any, error) {
 	switch op {
+	case "mikan-search":
+		return searchMikan(a.remote, i.Name)
+	case "mikan-groups":
+		if i.Source != "" {
+			_, id := catalogTarget(i.Source)
+			client := *a.remote
+			client.Timeout = 4 * time.Second
+			return mikanGroups(&client, id)
+		}
+		return mikanGroups(a.remote, i.BangumiID)
 	case "catalog":
 		return a.catalog(i)
 	case "play", "open-folder", "watched":
@@ -113,6 +124,11 @@ func (a *App) handle(op string, i Input) (any, error) {
 		return true, nil
 	case "preview":
 		r := i.Rule
+		r.ResolvedKind = ""
+		r.TaggedOnly = false
+		if r.Kind == "" {
+			r.Kind = kindAuto
+		}
 		var existing map[int]*Episode
 		if !validFolder(r.Folder) || strings.TrimSpace(r.Name) == "" || !quarterPattern.MatchString(r.Quarter) || r.Total < 0 || r.Total > 999 || r.Offset < -999 || r.Offset > 999 {
 			return nil, errors.New("请检查番名、季度、总集数和文件夹名（不能含路径分隔符）")
@@ -137,7 +153,7 @@ func (a *App) handle(op string, i Input) (any, error) {
 		data, e := fetch(a.remote, r.Source)
 		var items []Item
 		if e == nil {
-			items, e = parseFeed(data, r)
+			items, e = readFeed(data, &r)
 		}
 		a.mu.Lock()
 		if e != nil {
@@ -166,7 +182,7 @@ func (a *App) handle(op string, i Input) (any, error) {
 			return nil, errors.New("预览已过期，请刷新")
 		}
 		r := p.Rule
-		if i.Start != 0 {
+		if i.Start != 0 && r.effectiveKind() != kindMovie {
 			r.Start = i.Start
 		}
 		if r.Start < 1 || r.Start > 1000 {
@@ -191,8 +207,15 @@ func (a *App) handle(op string, i Input) (any, error) {
 			if len(s.Episodes) > 0 && r.Offset != s.Offset {
 				return nil, errors.New("已有分集记录，不能再改变编号偏移")
 			}
+			changedKind := r.effectiveKind() != s.effectiveKind()
+			if changedKind {
+				s.Highest = 0
+			}
 			for n, v := range s.Episodes {
-				if v.Status == "queued" && (r.Source != s.Source || r.Start != s.Start || r.Include != s.Include || r.Exclude != s.Exclude || r.Quality != s.Quality || r.Language != s.Language) {
+				if changedKind && v.Status != "queued" {
+					return nil, errors.New("已有下载或观看记录，不能更换番剧类型，请使用独立订阅")
+				}
+				if v.Status == "queued" && (changedKind || r.Total != s.Total || r.Source != s.Source || r.Start != s.Start || r.Include != s.Include || r.Exclude != s.Exclude || r.Quality != s.Quality || r.Language != s.Language) {
 					delete(s.Episodes, n)
 				}
 			}
@@ -308,6 +331,11 @@ func (a *App) handle(op string, i Input) (any, error) {
 	return nil, errors.New("接口不存在")
 }
 func seriesKey(t string) string {
+	t = releaseTag.ReplaceAllString(t, " ")
+	t = specialNum.ReplaceAllStringFunc(t, func(match string) string {
+		pos := specialNum.FindStringSubmatchIndex(match)
+		return match[:pos[2]] + match[pos[4]:]
+	})
 	key := t
 	for _, re := range markers {
 		if m := re.FindStringIndex(t); m != nil && m[0] < len(key) {

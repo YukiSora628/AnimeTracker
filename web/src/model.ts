@@ -8,7 +8,14 @@ export interface Config {
   Root: string;
   Auto: boolean;
 }
+export const kindNames = {
+  tv: "TV 动画",
+  movie: "剧场版 / 电影",
+  special: "OVA / 特别篇",
+};
+type Kind = keyof typeof kindNames;
 export interface Rule {
+  Kind: Kind | "auto";
   Name: string;
   Source: string;
   Quarter: string;
@@ -36,6 +43,7 @@ export interface Item {
   Reason: string;
 }
 export interface Show extends Rule {
+  ResolvedKind?: Kind;
   LastPlayed?: number;
   CatalogKey?: string;
   ID: string;
@@ -61,12 +69,14 @@ export interface Snapshot {
   logs: { At: number; Name: string; Message: string }[];
 }
 export interface Preview {
+  kind: Kind;
   catalogKey?: string;
   mixed: boolean;
   key: string;
   groups: {
     Num: number;
     Selected: number;
+    Recommended: number;
     Versions: { Index: number; Title: string; Language: string }[];
   }[];
   excluded: Item[];
@@ -75,6 +85,7 @@ export interface Preview {
   path: string;
 }
 export const blank = (q: string): Rule => ({
+  Kind: "auto",
   Name: "",
   Source: "",
   Quarter: q,
@@ -162,6 +173,7 @@ export function resume(s: Show) {
 }
 export function playText(s: Show) {
   const n = resume(s);
+  if (s.ResolvedKind === "movie") return n ? "播放正片" : "正片已看完";
   if (!n) return "已看完已下载集数";
   return (s.LastPlayed || watched(s) ? "继续观看" : "播放") + "第 " + n + " 集";
 }

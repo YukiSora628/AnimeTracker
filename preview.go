@@ -12,8 +12,8 @@ type previewVersion struct {
 }
 
 type previewGroup struct {
-	Num, Selected int
-	Versions      []previewVersion
+	Num, Selected, Recommended int
+	Versions                   []previewVersion
 }
 
 // Indices refer to the original snapshot, including excluded rows. No download
@@ -38,14 +38,13 @@ func (p Preview) response(key, path string, existing map[int]*Episode) map[strin
 		g.Versions = append(g.Versions, previewVersion{j, it.Title, lang})
 	}
 	for _, g := range groups {
-		if p.Rule.Language != "" {
-			for _, v := range g.Versions {
-				if v.Language == p.Rule.Language {
-					g.Selected = v.Index
-					break
-				}
+		best := -1
+		for _, v := range g.Versions {
+			if score := p.Rule.versionScore(v); score > best {
+				g.Recommended, best = v.Index, score
 			}
 		}
+		g.Selected = g.Recommended
 		if ep := existing[g.Num]; ep != nil {
 			for _, v := range g.Versions {
 				if p.Items[v.Index].Link == ep.Link {
@@ -55,7 +54,7 @@ func (p Preview) response(key, path string, existing map[int]*Episode) map[strin
 			}
 		}
 	}
-	return map[string]any{"key": key, "path": path, "start": p.Rule.Start, "highest": highest, "mixed": mixed(p.Items), "groups": groups, "excluded": excluded}
+	return map[string]any{"key": key, "path": path, "kind": p.Rule.effectiveKind(), "start": p.Rule.Start, "highest": highest, "mixed": mixed(p.Items), "groups": groups, "excluded": excluded}
 }
 
 func (p Preview) apply(s *Show, i Input) error {

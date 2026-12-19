@@ -287,10 +287,21 @@ p {
 .quarter-caption {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
   justify-content: space-between;
   font-size: 13px;
   font-weight: 550;
   margin-bottom: 6px;
+}
+.quarter-caption span {
+  margin-right: auto;
+}
+.quarter-caption small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 6px;
 }
 .quarter-caption button.link {
   padding: 0 4px;
@@ -795,6 +806,29 @@ summary {
   color: #62677a;
   padding-bottom: 12px;
 }
+.detail-lists details {
+  border-top: 1px solid var(--line);
+}
+.detail-lists summary {
+  padding: 14px 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+.detail-lists summary:hover {
+  color: var(--pink);
+}
+.detail-lists summary small {
+  float: right;
+  color: var(--muted);
+  font-weight: 400;
+}
+.detail-lists .item:last-child {
+  border-bottom: 0;
+}
+.detail-lists p {
+  padding-bottom: 14px;
+}
 .items {
   max-height: 275px;
   overflow: auto;
@@ -820,6 +854,15 @@ summary {
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
+}
+.version-option .recommend {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 6px;
+  background: #ffe2e7;
+  color: #ac2340;
+  font-size: 12px;
+  border-radius: 5px;
 }
 .item.version-option {
   border: 1px solid transparent;

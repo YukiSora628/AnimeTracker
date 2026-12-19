@@ -31,6 +31,7 @@ import {
 import Scene from "./Scene.vue";
 import Cover from "./Cover.vue";
 import QuarterPicker from "./QuarterPicker.vue";
+import MikanPicker from "./MikanPicker.vue";
 import {
   type Snapshot,
   type Config,
@@ -39,6 +40,7 @@ import {
   type Catalog,
   type Episode,
   type Show,
+  kindNames,
   blank,
   missing,
   eps,
@@ -69,6 +71,12 @@ const data = ref<Snapshot>(),
   demo = ref(false),
   busy = ref(false),
   pickingFolder = ref(false),
+  selectingSource = ref(false),
+  readingDate = ref(false),
+  quarterEdited = ref(false),
+  detectedQuarter = ref(""),
+  premiere = ref(""),
+  totalEdited = ref(false),
   menu = ref(false);
 const error = ref(""),
   toast = ref(""),
@@ -263,7 +271,9 @@ async function media(s: Show, op: "play" | "open-folder" | "watched", n = 0) {
     await reload();
     say(
       op === "play"
-        ? "已打开第 " + n + " 集"
+        ? s.ResolvedKind === "movie"
+          ? "已打开正片"
+          : "已打开第 " + n + " 集"
         : value
           ? "已标为看完"
           : "已取消看完标记",
@@ -297,7 +307,9 @@ const queued = computed(() => {
   if (
     s &&
     !r.Source &&
-    s.Start === r.Start &&
+    s.Start === preview.value?.start &&
+    (s.ResolvedKind || "tv") === preview.value?.kind &&
+    s.Total === (preview.value?.kind === "movie" ? 1 : r.Total) &&
     s.Language === r.Language &&
     s.Quality === r.Quality &&
     s.Include === r.Include &&
@@ -307,7 +319,7 @@ const queued = computed(() => {
   }
   for (const v of preview.value?.groups || []) {
     if (
-      (v.Num >= r.Start || back.value.includes(v.Num)) &&
+      (v.Num >= preview.value!.start || back.value.includes(v.Num)) &&
       (!s?.Episodes[v.Num] || s.Episodes[v.Num].Status === "queued")
     )
       pending.add(v.Num);
@@ -335,11 +347,18 @@ watch(q, () => {
 });
 watch(drawer, () => (error.value = ""));
 function edit(s?: Show) {
+  selectingSource.value = false;
+  readingDate.value = false;
+  quarterEdited.value = false;
+  detectedQuarter.value = "";
+  premiere.value = "";
+  totalEdited.value = !!s?.Total;
   sel.value = s?.ID || "";
   rule.value = blank(q.value);
   if (s) {
     for (const k of Object.keys(rule.value) as (keyof Rule)[])
       Object.assign(rule.value, { [k]: s[k] });
+    rule.value.Kind ||= "auto";
     rule.value.Folder = s.Folder.split("\\").pop() || s.Name;
   }
   preview.value = undefined;
@@ -348,15 +367,31 @@ function edit(s?: Show) {
   confirmed.value = false;
   drawer.value = "edit";
 }
+function suggest(total: number, period: string, date: string) {
+  if (!totalEdited.value) rule.value.Total = total;
+  if (sel.value) return;
+  detectedQuarter.value = period;
+  premiere.value = date;
+  if (!quarterEdited.value) rule.value.Quarter = period || q.value;
+}
+function chooseQuarter(period: string, manual = true) {
+  quarterEdited.value = manual;
+  rule.value.Quarter = period;
+}
+// Keep the official title for display even when it contains Windows path separators.
+const defaultFolder = computed(() =>
+  rule.value.Name.replace(/[<>:"/\\|?*]/g, "_").replace(/[ .]+$/, ""),
+);
 async function inspect() {
+  if (selectingSource.value || readingDate.value) return;
   await task(async () => {
     const p = await api<Preview>("preview", {
       ...rule.value,
-      Folder: rule.value.Folder || rule.value.Name,
+      Folder: rule.value.Folder || defaultFolder.value,
       ID: sel.value,
       Revision: current.value?.Revision,
     });
-    rule.value.Start = p.start;
+    if (p.kind !== "movie") rule.value.Start = p.start;
     paused.value = p.mixed;
     preview.value = p;
     back.value = [];
@@ -374,7 +409,7 @@ async function save() {
           )
           .map((g) => [g.Num, g.Selected]),
       ),
-      Start: rule.value.Start,
+      Start: preview.value!.start,
       Pause: paused.value,
       Backfill: back.value,
       Confirm: confirmed.value,
@@ -498,7 +533,7 @@ async function quit() {
             ><ChevronRight :size="14" />
           </button>
           <button @click="quit" class="quit">
-            <Power :size="15" />退出后台 <small>v0.3.0</small>
+            <Power :size="15" />退出后台 <small>v0.5.1</small>
           </button>
         </div>
       </aside>
@@ -642,23 +677,43 @@ async function quit() {
                 <span class="name-text">
                   <strong>{{ s.Name }}</strong>
                   <small>{{
-                    [s.Quarter !== q ? "跨季" : null, s.Quality, s.Language]
+                    [
+                      s.Quarter !== q ? "跨季" : null,
+                      s.ResolvedKind === "movie"
+                        ? "剧场版"
+                        : s.ResolvedKind === "special"
+                          ? "OVA / 特别篇"
+                          : null,
+                      s.Quality,
+                      s.Language,
+                    ]
                       .filter(Boolean)
                       .join(" · ") || "单番订阅"
                   }}</small>
                   <small class="mobile-progress"
-                    >已下载 {{ done(s) }} · 看完 {{ watched(s) }} 集</small
+                    >已下载 {{ done(s) }} · 看完 {{ watched(s) }}
+                    {{ s.ResolvedKind === "movie" ? "部" : "集" }}</small
                   >
                 </span>
               </button>
               <div class="release-info">
-                {{ s.Highest ? "第 " + s.Highest + " 集" : "—"
-                }}<small v-if="infoFor(s)?.Weekday"
+                {{
+                  s.Highest
+                    ? s.ResolvedKind === "movie"
+                      ? "正片"
+                      : "第 " + s.Highest + " 集"
+                    : "—"
+                }}<small
+                  v-if="s.ResolvedKind !== 'movie' && infoFor(s)?.Weekday"
                   >每{{ infoFor(s)?.Weekday }}</small
                 >
               </div>
               <div class="progress">
-                {{ done(s) }} <small>/ {{ total(s) || "—" }} 集</small>
+                {{ done(s) }}
+                <small
+                  >/ {{ total(s) || "—" }}
+                  {{ s.ResolvedKind === "movie" ? "部" : "集" }}</small
+                >
                 <div>
                   <b
                     :style="{
@@ -670,7 +725,10 @@ async function quit() {
                     }"
                   ></b>
                 </div>
-                <small>看完 {{ watched(s) }} 集</small>
+                <small
+                  >看完 {{ watched(s) }}
+                  {{ s.ResolvedKind === "movie" ? "部" : "集" }}</small
+                >
               </div>
               <div class="library-status">
                 <span class="state" :class="status(s)"
@@ -694,6 +752,9 @@ async function quit() {
                 :aria-label="playText(s)"
               >
                 <Play :size="13" fill="currentColor" /><span
+                  v-if="s.ResolvedKind === 'movie'"
+                  >播放正片</span
+                ><span v-else
                   >{{ s.LastPlayed || watched(s) ? "续看第" : "播放第" }}
                   {{ resume(s) }} 集</span
                 >
@@ -864,59 +925,94 @@ async function quit() {
                 >02　预览与确认</strong
               >
             </div>
-            <form v-if="!preview" class="form" @submit.prevent="inspect">
-              <label
-                >番剧名称<input
-                  required
-                  v-model.trim="rule.Name"
-                  placeholder="输入这部番的名字"
-              /></label>
-              <label
-                >单番 RSS 地址<input
-                  :required="!sel"
-                  v-model.trim="rule.Source"
-                  type="url"
-                  :placeholder="sel ? '留空沿用原订阅地址' : 'https://…'"
-              /></label>
-              <p>
-                在蜜柑计划选择一部番和一个字幕组，复制该组的 RSS
-                链接。请勿使用全站或个人聚合源。
-              </p>
+            <form v-show="!preview" class="form" @submit.prevent="inspect">
+              <MikanPicker
+                v-model:name="rule.Name"
+                v-model:source="rule.Source"
+                v-model:selecting="selectingSource"
+                v-model:reading-date="readingDate"
+                @suggest="suggest"
+                :api="api"
+                :editing="!!sel"
+                :disabled="busy"
+              />
               <div class="quarter-field">
                 <div class="quarter-caption">
-                  加入季度
+                  <span
+                    >加入季度
+                    <small v-if="readingDate">正在读取首播日期…</small>
+                    <small v-else-if="premiere && !quarterEdited"
+                      >按 {{ premiere }} 自动识别</small
+                    >
+                    <small
+                      v-else-if="
+                        !sel &&
+                        !selectingSource &&
+                        rule.Source &&
+                        !quarterEdited
+                      "
+                      >未获取到首播日期，可手动选择</small
+                    >
+                  </span>
+                  <button
+                    v-if="quarterEdited && detectedQuarter"
+                    type="button"
+                    class="link"
+                    @click="chooseQuarter(detectedQuarter, false)"
+                  >
+                    按首播日期
+                  </button>
                   <button
                     v-if="!sel && rule.Quarter !== data.quarter"
                     class="link"
                     type="button"
-                    @click="rule.Quarter = data.quarter"
+                    @click="chooseQuarter(data.quarter)"
                   >
                     回到本季
                   </button>
                 </div>
                 <QuarterPicker
                   v-if="!sel"
-                  v-model="rule.Quarter"
+                  :model-value="rule.Quarter"
+                  @update:model-value="chooseQuarter($event)"
                   title="加入季度"
                   :current="data.quarter"
                   in-form
                 />
                 <span v-else>{{ label(rule.Quarter) }}</span>
               </div>
-              <div :class="{ pair: !sel }">
+              <div class="pair">
                 <label
-                  >总集数（0 时显示站点集数）<input
+                  >番剧类型
+                  <select v-model="rule.Kind">
+                    <option value="auto">自动识别</option>
+                    <option
+                      v-for="(name, type) in kindNames"
+                      :key="type"
+                      :value="type"
+                    >
+                      {{ name }}
+                    </option>
+                  </select>
+                </label>
+                <label v-if="rule.Kind === 'movie'"
+                  >总集数<input value="1 部正片" disabled
+                /></label>
+                <label v-else
+                  >总集数（0 表示不限）<input
                     type="number"
                     v-model.number="rule.Total"
+                    @input="totalEdited = true"
+                    @blur="rule.Total = rule.Total || 0"
                     min="0"
                     max="999"
                 /></label>
-                <label v-if="!sel"
-                  >文件夹名<input
-                    v-model.trim="rule.Folder"
-                    :placeholder="rule.Name || '默认使用番剧名称'"
-                /></label>
               </div>
+              <label v-if="!sel"
+                >文件夹名<input
+                  v-model.trim="rule.Folder"
+                  :placeholder="defaultFolder || '默认使用番剧名称'"
+              /></label>
               <div class="pair">
                 <label
                   >分辨率<select v-model="rule.Quality">
@@ -937,7 +1033,7 @@ async function quit() {
               <details>
                 <summary>更多筛选与集数设置</summary>
                 <div class="form">
-                  <label
+                  <label v-if="rule.Kind !== 'movie'"
                     >起始集数（默认下载全部匹配的正片）
                     <input
                       type="number"
@@ -957,22 +1053,27 @@ async function quit() {
                       v-model="rule.Exclude"
                       placeholder="多个词以空格隔开"
                   /></label>
-                  <label
+                  <label v-if="rule.Kind !== 'movie'"
                     >集数偏移<input
                       type="number"
                       v-model.number="rule.Offset"
                       min="-999"
                       max="999"
                   /></label>
-                  <p>例如第 13 集对应本季第 1 集，填写 -12。</p>
+                  <p v-if="rule.Kind !== 'movie'">
+                    例如第 13 集对应本季第 1 集，填写 -12。
+                  </p>
                 </div>
               </details>
               <div v-if="error" class="warn">{{ error }}</div>
-              <button class="primary" :disabled="busy">
-                <Rss />{{ busy ? "正在读取…" : "预览订阅" }}
+              <button
+                class="primary"
+                :disabled="busy || selectingSource || readingDate"
+              >
+                <Rss />{{ busy || readingDate ? "正在读取…" : "预览订阅" }}
               </button>
             </form>
-            <template v-else>
+            <template v-if="preview">
               <div v-if="previewInfo" class="series-head">
                 <img
                   v-if="previewInfo.Cover"
@@ -985,12 +1086,12 @@ async function quit() {
                   <p>
                     蜜柑计划
                     {{
-                      previewInfo.Weekday
+                      preview.kind !== "movie" && previewInfo.Weekday
                         ? " · 每" + previewInfo.Weekday + "更新"
                         : ""
                     }}
                     {{
-                      previewInfo.Total
+                      preview.kind !== "movie" && previewInfo.Total
                         ? " · 全 " + previewInfo.Total + " 集"
                         : ""
                     }}
@@ -999,23 +1100,37 @@ async function quit() {
               </div>
               <div>
                 <strong
-                  >{{ rule.Name }} · 匹配 {{ preview.groups.length }} 集</strong
+                  >{{ rule.Name }} ·
+                  {{ rule.Kind === "auto" ? "自动识别为" : ""
+                  }}{{ kindNames[preview.kind] }}</strong
                 >
                 <p>
-                  {{ rule.Language || "字幕不限" }} ·
-                  {{ rule.Quality || "分辨率不限" }} · 从第
-                  {{ rule.Start }} 集开始
+                  {{
+                    preview.kind === "movie"
+                      ? "匹配 " +
+                        (preview.groups[0]?.Versions.length || 0) +
+                        " 个版本"
+                      : "匹配 " + preview.groups.length + " 集"
+                  }}
+                  · {{ rule.Language || "字幕不限" }} ·
+                  {{ rule.Quality || "分辨率不限" }}
+                  <template v-if="preview.kind !== 'movie'">
+                    · 从第 {{ preview.start }} 集开始</template
+                  >
                 </p>
+                <p>加入季度 · {{ label(rule.Quarter) }}</p>
                 <p>{{ current?.Folder || preview.path }}</p>
               </div>
               <div v-if="preview.mixed" class="warn">
                 检测到多个番名或字幕组，只能保存为暂停。请改用单番单字幕组链接或调整筛选。
               </div>
               <div v-else-if="!preview.groups.length" class="warn">
-                没有匹配的正片。请查看排除原因，或返回修改筛选条件。
+                没有匹配的正片。请查看排除原因，或返回修改番剧类型和筛选条件。
               </div>
               <p v-else-if="preview.groups.some((g) => g.Versions.length > 1)">
-                每集只下载一个版本，点击标题可切换。{{
+                {{
+                  preview.kind === "movie" ? "正片" : "每集"
+                }}只下载一个版本，点击标题可切换。{{
                   rule.Language
                     ? "优先选择" + rule.Language + "，简繁版也可选。"
                     : ""
@@ -1028,7 +1143,11 @@ async function quit() {
                   class="episode-group"
                 >
                   <legend>
-                    第 {{ group.Num }} 集
+                    {{
+                      preview.kind === "movie"
+                        ? "正片"
+                        : "第 " + group.Num + " 集"
+                    }}
                     <span v-if="recorded(group.Num)">已有记录</span>
                     <span v-else-if="group.Versions.length > 1"
                       >{{ group.Versions.length }} 个版本</span
@@ -1037,7 +1156,7 @@ async function quit() {
                   <label
                     class="check"
                     v-if="
-                      group.Num < rule.Start &&
+                      group.Num < preview.start &&
                       !recorded(group.Num) &&
                       !preview.mixed
                     "
@@ -1072,7 +1191,19 @@ async function quit() {
                       :value="v.Index"
                       v-model="group.Selected"
                     />
-                    <span>{{ v.Title }}</span>
+                    <span
+                      ><b
+                        class="recommend"
+                        v-if="
+                          preview.kind !== 'tv' &&
+                          !preview.mixed &&
+                          !recorded(group.Num) &&
+                          group.Versions.length > 1 &&
+                          v.Index === group.Recommended
+                        "
+                        >推荐</b
+                      >{{ v.Title }}</span
+                    >
                   </label>
                 </fieldset>
               </div>
@@ -1104,9 +1235,9 @@ async function quit() {
                 {{ queued }} 集加入队列</label
               >
               <div class="hint">
-                保存后加入下载队列 {{ paused ? 0 : queued }} 集{{
-                  !data.configured ? "，配置 qB 后才会提交" : ""
-                }}
+                保存后加入下载队列 {{ paused ? 0 : queued }}
+                {{ preview.kind === "movie" ? "部" : "集"
+                }}{{ !data.configured ? "，配置 qB 后才会提交" : "" }}
               </div>
               <div v-if="error" class="warn">{{ error }}</div>
               <div class="row">
@@ -1146,10 +1277,14 @@ async function quit() {
                   <p>
                     {{
                       [
+                        kindNames[current.ResolvedKind || "tv"],
+                        current.ResolvedKind !== "movie" &&
                         infoFor(current)?.Weekday
                           ? "每" + infoFor(current)?.Weekday + "更新"
                           : "",
-                        total(current) ? "全 " + total(current) + " 集" : "",
+                        current.ResolvedKind !== "movie" && total(current)
+                          ? "全 " + total(current) + " 集"
+                          : "",
                         current.Quality,
                         current.Language,
                       ]
@@ -1157,11 +1292,19 @@ async function quit() {
                         .join(" · ")
                     }}
                   </p>
-                  <strong
+                  <strong v-if="current.ResolvedKind === 'movie'"
+                    >{{ done(current) ? "正片已下载" : "正片未下载" }} ·
+                    {{ watched(current) ? "已看完" : "未看完" }}</strong
+                  >
+                  <strong v-else
                     >已下载 {{ done(current) }} 集 · 已看完
                     {{ watched(current) }} 集</strong
                   >
-                  <p v-if="current.LastPlayed">
+                  <p
+                    v-if="
+                      current.ResolvedKind !== 'movie' && current.LastPlayed
+                    "
+                  >
                     上次播放到第 {{ current.LastPlayed }} 集
                   </p>
                   <div class="row" v-if="!demo">
@@ -1187,7 +1330,11 @@ async function quit() {
                 {{ error || current.Error }}
               </div>
               <section
-                v-if="episodeNumbers.length && !demo"
+                v-if="
+                  episodeNumbers.length &&
+                  !demo &&
+                  current.ResolvedKind !== 'movie'
+                "
                 class="watch-section"
               >
                 <div class="watch-title">
@@ -1234,11 +1381,22 @@ async function quit() {
                   点击集数用默认播放器打开 · ✓ 已看完 · 灰色暂不可播
                 </p>
               </section>
+              <button
+                v-if="
+                  current.ResolvedKind === 'movie' && !demo && done(current)
+                "
+                :disabled="busy"
+                @click="media(current, 'watched', 1)"
+              >
+                {{ watched(current) ? "取消看完标记" : "标记正片已看完" }}
+              </button>
               <div class="subscription-info">
                 <h3>订阅管理</h3>
                 <p>{{ current.Folder }}</p>
                 <p>
-                  从第 {{ current.Start }} 集开始 · 最近成功检查
+                  <template v-if="current.ResolvedKind !== 'movie'"
+                    >从第 {{ current.Start }} 集开始 · </template
+                  >最近成功检查
                   {{ fmt(current.Success) }}
                 </p>
               </div>
@@ -1280,59 +1438,86 @@ async function quit() {
                   </button>
                 </div>
               </div>
-              <h3>分集进度</h3>
-              <p v-if="!eps(current).length">尚未加入下载队列</p>
-              <div class="item" v-for="ep in eps(current)">
-                <button
-                  v-if="!demo && ep.Status === 'done'"
-                  :disabled="busy"
-                  :aria-label="'播放第 ' + ep.Num + ' 集'"
-                  @click="media(current, 'play', ep.Num)"
-                >
-                  <Play :size="13" />{{ String(ep.Num).padStart(2, "0") }}
-                </button>
-                <b v-else>{{ String(ep.Num).padStart(2, "0") }}</b>
-                <div class="grow">
-                  {{ ep.Title }}<small>{{ ep.Note || ep.Actual }}</small>
-                </div>
-                <small>{{
-                  ep.Watched
-                    ? "已看完"
-                    : ep.Status === "done"
-                      ? "已下载"
-                      : statuses[ep.Status]
-                }}</small><button
-                  v-if="ep.Status === 'review'"
-                  @click="action(current, 'retry', ep.Num)"
-                >
-                  重试
-                </button>
-              </div>
-              <template v-if="!demo"
-                ><h3>最新 RSS 条目</h3>
-                <div class="item" v-for="(it, j) in current.Items">
-                  <div class="grow">
-                    {{ it.Title
-                    }}<small>{{
-                      it.Reason.startsWith("同集") && current.Episodes[it.Num]
-                        ? current.Episodes[it.Num].Title === it.Title
-                          ? "已选版本"
-                          : "其他版本"
-                        : it.Reason || "匹配正片"
-                    }}</small>
+              <div class="detail-lists" :key="current.ID">
+                <details>
+                  <summary>
+                    <template v-if="current.ResolvedKind === 'movie'"
+                      >正片进度</template
+                    ><template v-else
+                      >分集进度
+                      <small>{{ eps(current).length }} 集</small></template
+                    >
+                  </summary>
+                  <p v-if="!eps(current).length">尚未加入下载队列</p>
+                  <div class="item" v-for="ep in eps(current)" :key="ep.Num">
+                    <button
+                      v-if="!demo && ep.Status === 'done'"
+                      :disabled="busy"
+                      :aria-label="
+                        current.ResolvedKind === 'movie'
+                          ? '播放正片'
+                          : '播放第 ' + ep.Num + ' 集'
+                      "
+                      @click="media(current, 'play', ep.Num)"
+                    >
+                      <Play :size="13" />{{
+                        current.ResolvedKind === "movie"
+                          ? "正片"
+                          : String(ep.Num).padStart(2, "0")
+                      }}
+                    </button>
+                    <b v-else>{{
+                      current.ResolvedKind === "movie"
+                        ? "正片"
+                        : String(ep.Num).padStart(2, "0")
+                    }}</b>
+                    <div class="grow">
+                      {{ ep.Title }}<small>{{ ep.Note || ep.Actual }}</small>
+                    </div>
+                    <small>{{
+                      ep.Watched
+                        ? "已看完"
+                        : ep.Status === "done"
+                          ? "已下载"
+                          : statuses[ep.Status]
+                    }}</small><button
+                      v-if="ep.Status === 'review'"
+                      @click="action(current, 'retry', ep.Num)"
+                    >
+                      重试
+                    </button>
                   </div>
-                  <button
-                    v-if="
-                      current.State === 'active' &&
-                      !current.Episodes[it.Num] &&
-                      (!it.Reason || it.Reason.startsWith('同集'))
-                    "
-                    @click="action(current, 'queue', it.Num, j)"
-                  >
-                    选这集
-                  </button>
-                </div></template
-              >
+                </details>
+                <details v-if="!demo">
+                  <summary>
+                    最新 RSS 条目
+                    <small>{{ current.Items?.length || 0 }} 条</small>
+                  </summary>
+                  <p v-if="!current.Items?.length">暂无 RSS 条目</p>
+                  <div class="item" v-for="(it, j) in current.Items" :key="j">
+                    <div class="grow">
+                      {{ it.Title
+                      }}<small>{{
+                        it.Reason.startsWith("同集") && current.Episodes[it.Num]
+                          ? current.Episodes[it.Num].Title === it.Title
+                            ? "已选版本"
+                            : "其他版本"
+                          : it.Reason || "匹配正片"
+                      }}</small>
+                    </div>
+                    <button
+                      v-if="
+                        current.State === 'active' &&
+                        !current.Episodes[it.Num] &&
+                        (!it.Reason || it.Reason.startsWith('同集'))
+                      "
+                      @click="action(current, 'queue', it.Num, j)"
+                    >
+                      选这集
+                    </button>
+                  </div>
+                </details>
+              </div>
             </div>
           </template>
         </n-drawer-content></n-drawer

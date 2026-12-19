@@ -23,12 +23,16 @@ import (
 )
 
 type Rule struct {
+	TaggedOnly                                                         bool
+	Kind, ResolvedKind                                                 string
 	Name, Quarter, Source, Folder, Quality, Language, Include, Exclude string
 	Start, Total, Offset                                               int
 }
 type Item struct {
 	Title, Link, Reason string
 	Num                 int
+	// Revalidated for every fetched feed. Not persisted or sent to the UI.
+	scope *mikanScope
 }
 
 const versionConflict = "同集多个版本，请选定"
@@ -39,9 +43,20 @@ func (it Item) candidate() bool {
 
 func mixed(items []Item) bool {
 	first := ""
+	var scope *mikanScope
 	for _, it := range items {
 		if !it.candidate() {
 			continue
+		}
+		if it.scope != nil {
+			if first != "" || (scope != nil && *scope != *it.scope) {
+				return true
+			}
+			scope = it.scope
+			continue
+		}
+		if scope != nil {
+			return true
 		}
 		key := seriesKey(it.Title)
 		if key == "" {
@@ -63,7 +78,6 @@ func hide(items []Item) []Item {
 }
 
 var (
-	extra   = regexp.MustCompile(`(?i)合集|全集|劇場版|剧场版|总集篇|總集篇|特别篇|特別篇|\b(?:ova|oad|sp|special|pv|ncop|nced)\d*\b|(?:^|[^\d])\d{1,3}(?:\.\d+|[~～-]\d{1,3})(?:[^\d]|$)`)
 	markers = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s\d{1,2}e(\d{1,3})(?:v\d+)?(?:[^a-z0-9]|$)`),
 		regexp.MustCompile(`(?i)第\s*(\d{1,3})\s*[话話集回]`),
@@ -94,25 +108,9 @@ func subtitleLabel(t string) string {
 }
 
 func parseTitle(t string, r Rule) (int, string) {
-	if extra.MatchString(fileSize.ReplaceAllString(t, " ")) {
-		return 0, "合集或非正片"
-	}
-	num := 0
-	for _, re := range markers {
-		for _, m := range re.FindAllStringSubmatch(t, -1) {
-			n, _ := strconv.Atoi(m[1])
-			if num != 0 && num != n {
-				return 0, "集数有歧义"
-			}
-			num = n
-		}
-	}
-	if num == 0 {
-		return 0, "未识别正片集数"
-	}
-	num += r.Offset
-	if num < 1 || r.Total > 0 && num > r.Total {
-		return 0, "超出设定集数"
+	num, reason := episodeNumber(t, r)
+	if reason != "" {
+		return 0, reason
 	}
 	s := strings.ToLower(t)
 	if r.Quality != "" && !strings.Contains(s, strings.ToLower(r.Quality)) {
@@ -192,6 +190,9 @@ func fetch(client *http.Client, s string) ([]byte, error) {
 	return b, nil
 }
 func parseFeed(data []byte, r Rule) ([]Item, error) {
+	return readFeed(data, &r)
+}
+func readFeed(data []byte, r *Rule) ([]Item, error) {
 	f, e := gofeed.NewParser().Parse(bytes.NewReader(data))
 	if e != nil || len(f.Items) == 0 {
 		return nil, errors.New("没有找到 RSS 条目，请使用单番单字幕组的订阅链接")
@@ -199,12 +200,24 @@ func parseFeed(data []byte, r Rule) ([]Item, error) {
 	if len(f.Items) > 500 {
 		return nil, errors.New("条目过多，请使用单番源")
 	}
+	var scope *mikanScope
+	if requested, ok := singleGroupScope(r.Source); ok {
+		if declared, single := singleGroupScope(f.Link); single {
+			if requested != declared {
+				return nil, errors.New("蜜柑返回的番剧或字幕组编号与订阅不符，已停止自动提交")
+			}
+			scope = &requested
+		}
+	}
+	if err := r.resolveKind(f.Items); err != nil {
+		return nil, err
+	}
 	out := []Item{}
 	counts := map[int]int{}
 	seen := map[string]bool{}
 	for _, v := range f.Items {
 		t := strings.TrimSpace(v.Title)
-		num, reason := parseTitle(t, r)
+		num, reason := parseTitle(t, *r)
 		link := ""
 		for _, enc := range v.Enclosures {
 			if enc.Type == "application/x-bittorrent" || strings.HasPrefix(enc.URL, "magnet:") || strings.Contains(enc.URL, ".torrent") {
@@ -226,7 +239,7 @@ func parseFeed(data []byte, r Rule) ([]Item, error) {
 			seen[key] = true
 			counts[num]++
 		}
-		out = append(out, Item{t, link, reason, num})
+		out = append(out, Item{Title: t, Link: link, Reason: reason, Num: num, scope: scope})
 	}
 	for i, it := range out {
 		if it.Reason == "" && counts[it.Num] > 1 {
