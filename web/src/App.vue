@@ -66,6 +66,8 @@ const data = ref<Snapshot>(),
   q = ref(""),
   tab = ref("all"),
   search = ref(""),
+  searchTab = ref("all"),
+  searchInput = ref<HTMLInputElement>(),
   drawer = ref(""),
   sel = ref(""),
   demo = ref(false),
@@ -198,16 +200,45 @@ function changeAuth(mode: Config["Auth"]) {
   c.Auth = mode;
 }
 const demoRows = computed(() => samples(q.value));
-const list = computed(() =>
-  demo.value
-    ? demoRows.value
-    : (data.value?.shows || []).filter((s) =>
-        page.value === "archive"
-          ? ["archived", "removed"].includes(s.State)
-          : !["archived", "removed"].includes(s.State) &&
-            s.Quarters.includes(q.value),
-      ),
+const searchKey = (text: string) =>
+  text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+const keyword = computed(() => searchKey(search.value));
+const globalSearch = computed(
+  () => page.value === "list" && !demo.value && !!keyword.value,
 );
+const searchLabel = computed(() =>
+  page.value === "archive"
+    ? "搜索归档记录"
+    : demo.value
+      ? "搜索示例番剧"
+      : "搜索全部番剧",
+);
+// Search has its own status filter. Clearing it restores the previous view.
+const activeTab = computed({
+  get: () => (keyword.value ? searchTab.value : tab.value),
+  set: (value: string) => {
+    if (keyword.value) searchTab.value = value;
+    else tab.value = value;
+  },
+});
+watch(keyword, (term) => {
+  if (!term) searchTab.value = "all";
+});
+function clearSearch() {
+  search.value = "";
+  searchInput.value?.focus();
+}
+const list = computed(() => {
+  const rows = demo.value ? demoRows.value : data.value?.shows || [];
+  const term = keyword.value;
+  return rows.filter((s) => {
+    if (term && !searchKey(s.Name).includes(term)) return false;
+    if (page.value === "archive")
+      return ["archived", "removed"].includes(s.State);
+    if (globalSearch.value) return s.State !== "removed";
+    return !["archived", "removed"].includes(s.State) && s.Quarter === q.value;
+  });
+});
 const current = computed(() => list.value.find((s) => s.ID === sel.value));
 const catalog = ref<Record<string, Catalog>>({});
 const nextRequest = new Map<string, number>();
@@ -227,8 +258,14 @@ async function fetchCatalog(
 }
 watch(
   list,
-  (rows) => {
-    for (const s of rows) void fetchCatalog(s.CatalogKey, { ID: s.ID });
+  (rows, _, onCleanup) => {
+    const loadCovers = () => {
+      for (const s of rows) void fetchCatalog(s.CatalogKey, { ID: s.ID });
+    };
+    if (!keyword.value) return loadCovers();
+    // Match names immediately, but skip cover requests for intermediate keystrokes.
+    const delay = window.setTimeout(loadCovers, 300);
+    onCleanup(() => window.clearTimeout(delay));
   },
   { immediate: true },
 );
@@ -283,7 +320,15 @@ async function media(s: Show, op: "play" | "open-folder" | "watched", n = 0) {
 const tabs = computed(() =>
   page.value === "archive"
     ? ["all", "archived", "removed"]
-    : ["all", "active", "downloading", "review", "done", "paused"],
+    : [
+        "all",
+        "active",
+        "downloading",
+        "review",
+        "done",
+        "paused",
+        ...(globalSearch.value ? ["archived"] : []),
+      ],
 );
 const by = (t: string) =>
   list.value.filter(
@@ -295,11 +340,7 @@ const by = (t: string) =>
           ? eps(s).some((e) => e.Status === "downloading")
           : status(s) === t),
   );
-const filtered = computed(() =>
-  by(tab.value).filter((s) =>
-    s.Name.toLowerCase().includes(search.value.trim().toLowerCase()),
-  ),
-);
+const filtered = computed(() => by(activeTab.value));
 const queued = computed(() => {
   const s = current.value,
     r = rule.value;
@@ -533,7 +574,7 @@ async function quit() {
             ><ChevronRight :size="14" />
           </button>
           <button @click="quit" class="quit">
-            <Power :size="15" />退出后台 <small>v0.5.1</small>
+            <Power :size="15" />退出后台 <small>v0.5.3</small>
           </button>
         </div>
       </aside>
@@ -564,7 +605,13 @@ async function quit() {
         <div v-if="error && !drawer" class="warn">{{ error }}</div>
         <template v-if="page === 'list' || page === 'archive'">
           <section class="bar">
-            <template v-if="page === 'list'">
+            <div v-if="globalSearch" class="row">
+              <strong role="status">全部季度 · {{ list.length }} 部</strong>
+              <button class="link" @click="clearSearch">
+                <ChevronLeft :size="15" />返回 {{ label(q) }}
+              </button>
+            </div>
+            <template v-else-if="page === 'list'">
               <QuarterPicker
                 v-model="q"
                 title="浏览季度"
@@ -596,19 +643,31 @@ async function quit() {
               </button>
             </template>
             <div class="grow"></div>
-            <label class="search"
-              ><Search /><input
+            <div class="search" role="search">
+              <Search /><input
+                ref="searchInput"
                 v-model="search"
-                placeholder="搜索番剧"
-                aria-label="搜索番剧"
-            /></label>
+                :placeholder="searchLabel"
+                :aria-label="searchLabel"
+                @keydown.esc="!$event.isComposing && clearSearch()"
+              />
+              <button
+                v-if="search"
+                type="button"
+                class="clear-search"
+                aria-label="清空搜索"
+                @click="clearSearch"
+              >
+                <X />
+              </button>
+            </div>
           </section>
           <div class="tabs">
             <button
               v-for="t in tabs"
               :key="t"
-              :class="{ chosen: tab === t }"
-              @click="tab = t"
+              :class="{ chosen: activeTab === t }"
+              @click="activeTab = t"
             >
               {{ statuses[t] || "全部" }} <small>{{ by(t).length }}</small>
             </button>
@@ -616,7 +675,11 @@ async function quit() {
           <div v-if="demo" class="hint">
             <BookOpen />以下是本地示例，点击番名可查看分集。示例不会保存或下载。
           </div>
-          <div v-if="!list.length" class="empty">
+          <div v-if="keyword && !list.length" class="center">
+            {{ globalSearch ? "所有季度都没有匹配的番剧" : "没有匹配的番剧" }}
+            <button class="link" @click="clearSearch">退出搜索</button>
+          </div>
+          <div v-else-if="!list.length" class="empty">
             <Scene />
             <h2>
               {{
@@ -641,13 +704,7 @@ async function quit() {
             <p v-else>归档和移除的番剧会保留在这里。</p>
           </div>
           <div v-else-if="!filtered.length" class="center">
-            没有符合条件的番剧<button
-              class="link"
-              @click="
-                tab = 'all';
-                search = '';
-              "
-            >
+            没有符合条件的番剧<button class="link" @click="activeTab = 'all'">
               清除筛选
             </button>
           </div>
@@ -678,7 +735,10 @@ async function quit() {
                   <strong>{{ s.Name }}</strong>
                   <small>{{
                     [
-                      s.Quarter !== q ? "跨季" : null,
+                      globalSearch || page === "archive"
+                        ? label(s.Quarter)
+                        : null,
+                      globalSearch && s.State === "archived" ? "已归档" : null,
                       s.ResolvedKind === "movie"
                         ? "剧场版"
                         : s.ResolvedKind === "special"

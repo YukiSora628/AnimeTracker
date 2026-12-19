@@ -53,7 +53,6 @@ export interface Show extends Rule {
   Checked: number;
   Success: number;
   Next: number;
-  Quarters: string[];
   Error: string;
   Items: Item[];
   Episodes: Record<number, Episode>;
@@ -139,7 +138,6 @@ export function samples(q: string): Show[] {
       Checked: Date.now() / 1000,
       Success: Date.now() / 1000,
       Next: 0,
-      Quarters: [q],
       Error: "",
       Episodes: episodes,
       Items: [],

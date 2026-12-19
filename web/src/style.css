@@ -321,6 +321,7 @@ p {
   border-left: 0;
 }
 .search {
+  width: 234px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -333,8 +334,20 @@ p {
   border: 0;
   background: none;
   padding: 0;
-  width: 166px;
+  flex: 1;
+  min-width: 0;
   outline: none;
+}
+.clear-search {
+  padding: 2px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--muted);
+  background: transparent;
+}
+.clear-search:hover {
+  background: var(--line);
+  color: var(--ink);
 }
 .search:focus-within {
   box-shadow: 0 0 0 1px var(--pink);

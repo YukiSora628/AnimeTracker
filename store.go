@@ -47,6 +47,9 @@ type Show struct {
 
 func (s *Show) public() Show {
 	copy := *s
+	// Older clients filter on Quarters. Do not expose the background
+	// tracking history as additional library categories.
+	copy.Quarters = []string{s.Quarter}
 	copy.CatalogKey = catalogKey(s.Source)
 	copy.Source = ""
 	copy.Items = hide(s.Items)
@@ -63,7 +66,7 @@ func (s *Show) public() Show {
 // Backdating a new subscription or resuming a paused one doesn't mean we
 // tracked it through all intervening seasons. Keep only actual memberships.
 func (s *Show) joinCurrent(q string) {
-	if s.State != "active" || q <= s.Quarter {
+	if s.State != "active" || q <= s.Quarter || s.effectiveKind() == kindMovie {
 		return
 	}
 	if len(s.Quarters) == 0 || s.Quarters[len(s.Quarters)-1] < q {
@@ -72,7 +75,7 @@ func (s *Show) joinCurrent(q string) {
 }
 
 func (s *Show) roll(q string) {
-	if s.State != "active" || q < s.Quarter {
+	if s.State != "active" || q < s.Quarter || s.effectiveKind() == kindMovie {
 		return
 	}
 	for _, v := range s.Quarters {

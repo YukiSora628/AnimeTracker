@@ -17,6 +17,30 @@ func TestPreviewBrowserFixture(t *testing.T) {
 		t.Skip("manual browser test")
 	}
 	a := versionApp(t, 6)
+	if os.Getenv("ANIMETRACKER_SEASON_FILTER_QA") == "1" {
+		// An old movie has both its release quarter and the quarter it
+		// was downloaded in, as stored by versions through 0.5.1.
+		for _, row := range []struct{ name, quarter, kind, state string }{
+			{"夏末列车", "2026-01", kindMovie, "done"},
+			{"星屑邮局", "2026-10", kindTV, "done"},
+			{"天文部", "2026-10", kindTV, "active"},
+			{"夏末列车 第二季", "2027-04", kindTV, "paused"},
+			{"夏末列车 OVA", "2025-07", kindSpecial, "archived"},
+			{"夏末列车 旧版", "2024-01", kindTV, "removed"},
+		} {
+			s := Show{ID: uid(), Rule: Rule{Name: row.name, Quarter: row.quarter, Kind: kindAuto, ResolvedKind: row.kind, Start: 1, Total: 1},
+				State: row.state, Quarters: []string{row.quarter}, Highest: 1, Episodes: map[int]*Episode{1: {Num: 1, Status: "done"}}}
+			if row.kind == kindMovie {
+				s.Quarters = append(s.Quarters, "2026-10")
+			}
+			if row.state == "active" {
+				s.Total = 12
+			}
+			if err := a.put(&s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if os.Getenv("ANIMETRACKER_QUARTER_QA") == "1" {
 		a.remote = &http.Client{Transport: stub(func(r *http.Request) (*http.Response, error) {
 			var body string

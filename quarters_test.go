@@ -24,6 +24,46 @@ func TestQuarterValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLibraryQuarterIgnoresTrackingHistory(t *testing.T) {
+	a := versionApp(t, 1)
+	for _, tc := range []struct{ kind, state string }{
+		{kindMovie, "done"}, {kindTV, "active"}, {kindSpecial, "paused"},
+	} {
+		s := Show{ID: uid(), Rule: Rule{Kind: kindAuto, ResolvedKind: tc.kind, Quarter: "2026-01"}, State: tc.state,
+			Quarters: []string{"2026-01", "2026-10"}, Episodes: map[int]*Episode{1: {Num: 1, Status: "done", Watched: true}}}
+		if err := a.put(&s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := a.handle("state", Input{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := result.(map[string]any)["shows"].([]Show)
+	if len(rows) != 3 {
+		t.Fatal("lost subscriptions", len(rows))
+	}
+	for _, row := range rows {
+		if row.Quarter != "2026-01" || !slices.Equal(row.Quarters, []string{"2026-01"}) || !row.Episodes[1].Watched {
+			t.Fatalf("wrong public record: %+v", row)
+		}
+		stored, err := a.get(row.ID)
+		if err != nil || !slices.Equal(stored.Quarters, []string{"2026-01", "2026-10"}) {
+			t.Fatal("reading the library changed history", err)
+		}
+	}
+}
+
+func TestMovieKeepsReleaseQuarterWhileDownloading(t *testing.T) {
+	s := Show{Rule: Rule{Kind: kindAuto, ResolvedKind: kindMovie, Quarter: "2026-01"}, State: "active", Quarters: []string{"2026-01"}}
+	s.joinCurrent("2026-10")
+	s.roll("2027-01")
+	if !slices.Equal(s.Quarters, []string{"2026-01"}) {
+		t.Fatal(s.Quarters)
+	}
+}
+
 func TestOlderAndFutureSubscription(t *testing.T) {
 	dir := t.TempDir()
 	a, e := openApp(dir)
