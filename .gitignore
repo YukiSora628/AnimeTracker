@@ -8,9 +8,34 @@ output/
 *.log
 *.exe
 
+# Keep deployment files, SSH launchers and credentials on the host.
+/deploy/
+/config/
+/.ssh/
+/.aws/
+/.aliyun/
+*.service
+*.env.*
+*.local
+*.log.*
+*.test
+*.test.exe
+*.ppk
+*.p12
+*.crt
+*.credentials
+*.conf
+*.kdbx
+/login
+/server
+/desktop
+*.db.*
+
 # Local tools, settings and private data
 .env
 .env.*
+*.env
+/animetracker
 .npmrc
 .idea/
 .vscode/

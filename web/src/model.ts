@@ -29,6 +29,10 @@ export interface Rule {
   Offset: number;
 }
 export interface Episode {
+  Cloud?: "pending" | "preparing" | "uploading" | "failed" | "ready";
+  CloudError?: string;
+  Cleanup?: "pending" | "done" | "retained";
+  CleanupError?: string;
   Watched?: boolean;
   Num: number;
   Status: string;
@@ -58,6 +62,7 @@ export interface Show extends Rule {
   Episodes: Record<number, Episode>;
 }
 export interface Snapshot {
+  server?: boolean;
   shows: Show[];
   settings: Config;
   configured: boolean;
@@ -162,10 +167,13 @@ export interface Catalog {
   Bangumi: string;
 }
 export const watched = (s: Show) => eps(s).filter((e) => e.Watched).length;
+export function playable(e?: Episode) {
+  return e?.Status === "done" && (!e.Cloud || e.Cloud === "ready");
+}
 export function resume(s: Show) {
   const last = s.LastPlayed || 0;
   const available = eps(s)
-    .filter((e) => e.Status === "done" && !e.Watched)
+    .filter((e) => playable(e) && !e.Watched)
     .reverse();
   return available.find((e) => e.Num >= last)?.Num || available[0]?.Num || 0;
 }

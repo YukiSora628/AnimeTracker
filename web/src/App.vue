@@ -48,6 +48,7 @@ import {
   watched,
   resume,
   playText,
+  playable,
   statuses,
   status,
   samples,
@@ -62,6 +63,16 @@ if (location.hash) {
   history.replaceState({}, "", location.pathname);
 }
 const data = ref<Snapshot>(),
+  loginRequired = ref(false),
+  passcode = ref(""),
+  playing = ref<{
+    url: string;
+    title: string;
+    id: string;
+    num: number;
+    started: boolean;
+  }>(),
+  videoError = ref(false),
   page = ref("list"),
   q = ref(""),
   tab = ref("all"),
@@ -98,14 +109,29 @@ async function api<T = unknown>(op: string, body: object = {}): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Tracker": session },
     body: JSON.stringify(body),
   });
-  if (res.status === 403) throw Error("请双击 AnimeTracker.exe 重新打开管理页");
+  if (res.status === 401) {
+    loginRequired.value = true;
+    playing.value = undefined;
+    drawer.value = "";
+    data.value = undefined;
+    cfg.value = undefined;
+    throw Error("请登录服务器");
+  }
+  if (res.status === 403)
+    throw Error(
+      data.value?.server
+        ? "请通过正确的 SSH 隧道访问"
+        : "请双击 AnimeTracker.exe 重新打开管理页",
+    );
   const d = await res.json();
   if (!res.ok) throw Error(d.error || "操作失败");
   return d;
 }
 async function reload() {
+  if (loginRequired.value) return;
   try {
     const d = await api<Snapshot>("state");
+    if (loginRequired.value) return;
     if (!q.value || (q.value === data.value?.quarter && !drawer.value))
       q.value = d.quarter;
     data.value = d;
@@ -114,7 +140,9 @@ async function reload() {
     closed.value =
       e instanceof Error && e.message.includes("AnimeTracker")
         ? e.message
-        : "无法连接后台，请重新打开 AnimeTracker.exe";
+        : data.value?.server
+          ? "无法连接服务器，请检查 SSH 隧道"
+          : "无法连接后台，请检查服务是否已启动";
   }
 }
 function say(s: string) {
@@ -285,8 +313,29 @@ const episodeNumbers = computed(() => {
 });
 const marking = ref(false);
 watch(drawer, () => (marking.value = false));
+function cloudText(ep: Episode) {
+  return ep.Cloud
+    ? {
+        pending: "等待上传",
+        preparing: "准备视频中",
+        uploading: "正在上传 OSS",
+        failed: "上传失败",
+        ready: "可在线播放",
+      }[ep.Cloud]
+    : "";
+}
+function pendingText(s: Show) {
+  const pending = eps(s).filter((e) => e.Status === "done" && !playable(e));
+  if (!pending.length) return "";
+  return cloudText(
+    pending.find((e) => e.Cloud === "failed") ||
+      pending.find((e) => e.Cloud !== "pending") ||
+      pending[0]!,
+  );
+}
 function episodeHint(ep?: Episode) {
   if (!ep) return "暂无下载";
+  if (ep.Cloud && !playable(ep)) return ep.CloudError || cloudText(ep);
   if (ep.Status === "done")
     return (
       (ep.Watched ? "已看完 · " : "") +
@@ -303,7 +352,24 @@ async function media(s: Show, op: "play" | "open-folder" | "watched", n = 0) {
   if (demo.value) return;
   await task(async () => {
     const value = !s.Episodes[n]?.Watched;
-    await api(op, { ID: s.ID, Num: n, Watched: value });
+    const result = await api<string | boolean>(op, {
+      ID: s.ID,
+      Num: n,
+      Watched: value,
+    });
+    if (op === "play" && typeof result === "string") {
+      videoError.value = false;
+      playing.value = {
+        url: result,
+        id: s.ID,
+        num: n,
+        started: false,
+        title:
+          s.Name +
+          (s.ResolvedKind === "movie" ? " · 正片" : " · 第 " + n + " 集"),
+      };
+      return;
+    }
     if (op === "open-folder") return;
     await reload();
     say(
@@ -315,6 +381,42 @@ async function media(s: Show, op: "play" | "open-folder" | "watched", n = 0) {
           ? "已标为看完"
           : "已取消看完标记",
     );
+  });
+}
+function showPlayer(el: unknown) {
+  if (el instanceof HTMLDialogElement && !el.open) el.showModal();
+}
+async function onPlaying() {
+  const v = playing.value;
+  if (!v || v.started) return;
+  v.started = true;
+  try {
+    await api("played", { ID: v.id, Num: v.num });
+    await reload();
+  } catch {
+    v.started = false;
+    say("观看记录保存失败");
+  }
+}
+async function retryUpload(id: string, n: number) {
+  await task(async () => {
+    await api("retry-upload", { ID: id, Num: n });
+    await reload();
+    say("已重新安排上传");
+  });
+}
+async function loginServer() {
+  await task(async () => {
+    await api("login", { Password: passcode.value });
+    passcode.value = "";
+    loginRequired.value = false;
+    await reload();
+  });
+}
+async function logoutServer() {
+  await task(async () => {
+    await api("logout");
+    location.reload();
   });
 }
 const tabs = computed(() =>
@@ -400,7 +502,7 @@ function edit(s?: Show) {
     for (const k of Object.keys(rule.value) as (keyof Rule)[])
       Object.assign(rule.value, { [k]: s[k] });
     rule.value.Kind ||= "auto";
-    rule.value.Folder = s.Folder.split("\\").pop() || s.Name;
+    rule.value.Folder = s.Folder.split(/[\\/]/).pop() || s.Name;
   }
   preview.value = undefined;
   back.value = [];
@@ -543,7 +645,26 @@ async function quit() {
       },
     }"
   >
-    <div v-if="closed" class="center">{{ closed }}</div>
+    <div v-if="loginRequired" class="server-login">
+      <form class="form" @submit.prevent="loginServer">
+        <div class="brand">
+          <span><Play fill="currentColor" /></span>AnimeTracker
+        </div>
+        <h2>登录私人番剧库</h2>
+        <label
+          >服务器口令<input
+            required
+            autofocus
+            type="password"
+            autocomplete="current-password"
+            v-model="passcode"
+            placeholder="请输入登录口令"
+        /></label>
+        <div class="warn" v-if="error">{{ error }}</div>
+        <button type="submit" class="primary" :disabled="busy">登录</button>
+      </form>
+    </div>
+    <div v-else-if="closed" class="center">{{ closed }}</div>
     <div v-else-if="data" class="shell">
       <div v-if="menu" class="shade" @click="menu = false"></div>
       <aside :class="{ open: menu }">
@@ -573,7 +694,10 @@ async function quit() {
               ></span
             ><ChevronRight :size="14" />
           </button>
-          <button @click="quit" class="quit">
+          <button v-if="data.server" @click="logoutServer" class="quit">
+            <Power :size="15" />退出登录 <small>服务器版</small>
+          </button>
+          <button v-else @click="quit" class="quit">
             <Power :size="15" />退出后台 <small>v0.5.3</small>
           </button>
         </div>
@@ -820,7 +944,9 @@ async function quit() {
                 >
               </button>
               <small v-else class="no-play">{{
-                demo ? "示例" : done(s) ? "已看完" : "待下载"
+                demo
+                  ? "示例"
+                  : pendingText(s) || (done(s) ? "已看完" : "待下载")
               }}</small>
               <ChevronRight />
             </div>
@@ -854,72 +980,82 @@ async function quit() {
               connection
             }}</span>
           </h2>
-          <p>
-            在 qB 的「工具 → 选项 → Web
-            UI」启用网页用户界面。自动检测只读取本机配置中的地址与端口。
-          </p>
-          <div v-if="data.problem" class="warn">{{ data.problem }}</div>
-          <div class="endpoint">
-            <label
-              >Web UI 地址<input
-                required
-                v-model.trim="cfg.Address"
-                placeholder="http://127.0.0.1:8080"
-                :disabled="busy"
-            /></label>
-            <button type="button" @click="detect" :disabled="busy">
-              <Radio />自动检测
-            </button>
-          </div>
-          <div class="auth-switch" role="group" aria-label="认证方式">
-            <button
-              type="button"
-              :aria-pressed="cfg.Auth === 'key'"
-              @click="changeAuth('key')"
-              :disabled="busy"
-            >
-              API Key
-            </button>
-            <button
-              type="button"
-              :aria-pressed="cfg.Auth === 'password'"
-              @click="changeAuth('password')"
-              :disabled="busy"
-            >
-              账号密码
-            </button>
-          </div>
-          <template v-if="cfg.Auth === 'key'">
-            <label
-              >API Key<input
-                type="password"
-                autocomplete="new-password"
-                spellcheck="false"
-                v-model.trim="cfg.APIKey"
-                :disabled="busy"
-                :placeholder="
-                  canReuse
-                    ? '已保存，留空保留原密钥'
-                    : '粘贴 qbt_ 开头的 32 位密钥'
-                "
-            /></label>
-            <p>
-              qB 5.2 及以上版本支持。在 Web UI 设置的 API Key
-              区域生成并复制。已有密钥时请直接使用，重新生成会让旧密钥失效。
+          <template v-if="!data.server"
+            ><p>
+              在 qB 的「工具 → 选项 → Web
+              UI」启用网页用户界面。自动检测只读取本机配置中的地址与端口。
             </p>
+            <div v-if="data.problem" class="warn">{{ data.problem }}</div>
+            <div class="endpoint">
+              <label
+                >Web UI 地址<input
+                  required
+                  v-model.trim="cfg.Address"
+                  placeholder="http://127.0.0.1:8080"
+                  :disabled="busy"
+              /></label>
+              <button type="button" @click="detect" :disabled="busy">
+                <Radio />自动检测
+              </button>
+            </div>
+            <div class="auth-switch" role="group" aria-label="认证方式">
+              <button
+                type="button"
+                :aria-pressed="cfg.Auth === 'key'"
+                @click="changeAuth('key')"
+                :disabled="busy"
+              >
+                API Key
+              </button>
+              <button
+                type="button"
+                :aria-pressed="cfg.Auth === 'password'"
+                @click="changeAuth('password')"
+                :disabled="busy"
+              >
+                账号密码
+              </button>
+            </div>
+            <template v-if="cfg.Auth === 'key'">
+              <label
+                >API Key<input
+                  type="password"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  v-model.trim="cfg.APIKey"
+                  :disabled="busy"
+                  :placeholder="
+                    canReuse
+                      ? '已保存，留空保留原密钥'
+                      : '粘贴 qbt_ 开头的 32 位密钥'
+                  "
+              /></label>
+              <p>
+                qB 5.2 及以上版本支持。在 Web UI 设置的 API Key
+                区域生成并复制。已有密钥时请直接使用，重新生成会让旧密钥失效。
+              </p>
+            </template>
+            <div v-else class="pair">
+              <label>用户名<input required v-model.trim="cfg.User" /></label
+              ><label
+                >密码<input
+                  type="password"
+                  autocomplete="new-password"
+                  v-model="cfg.Password"
+                  :placeholder="
+                    canReuse ? '已保存，留空保留原密码' : 'Web UI 密码'
+                  "
+              /></label>
+            </div>
           </template>
-          <div v-else class="pair">
-            <label>用户名<input required v-model.trim="cfg.User" /></label
-            ><label
-              >密码<input
-                type="password"
-                autocomplete="new-password"
-                v-model="cfg.Password"
-                :placeholder="
-                  canReuse ? '已保存，留空保留原密码' : 'Web UI 密码'
-                "
-            /></label>
-          </div>
+          <template v-else>
+            <p>
+              独立 qB 服务 · {{ cfg.Address }}<br />网页播放使用私有
+              OSS。上传并校验成功后，自动删除本服务提交的 qB
+              任务和下载文件，停止做种。云端只保留播放用的 MP4。
+            </p>
+            <div v-if="data.problem" class="warn">{{ data.problem }}</div>
+          </template>
           <div class="row">
             <button type="button" :disabled="busy" @click="settings(true)">
               <Radio />测试连接</button
@@ -934,11 +1070,16 @@ async function quit() {
               >新追番的下载根目录
               <input
                 v-model.trim="cfg.Root"
-                :disabled="pickingFolder"
+                :disabled="pickingFolder || data.server"
                 required
               />
             </label>
-            <button type="button" @click="chooseFolder" :disabled="busy">
+            <button
+              v-if="!data.server"
+              type="button"
+              @click="chooseFolder"
+              :disabled="busy"
+            >
               <FolderOpen />{{ pickingFolder ? "选择中…" : "选择文件夹" }}
             </button>
           </div>
@@ -950,7 +1091,7 @@ async function quit() {
                 max="120"
                 required
                 v-model.number="cfg.Interval" /></label
-            ><label class="check"
+            ><label v-if="!data.server" class="check"
               ><input type="checkbox" v-model="cfg.Auto" />登录 Windows
               后静默启动</label
             >
@@ -1377,6 +1518,7 @@ async function quit() {
                       <Play fill="currentColor" />{{ playText(current) }}
                     </button>
                     <button
+                      v-if="!data.server"
                       @click="media(current, 'open-folder')"
                       :disabled="busy"
                       :title="current.Folder"
@@ -1385,6 +1527,9 @@ async function quit() {
                     </button>
                   </div>
                 </div>
+              </div>
+              <div v-if="data.server && pendingText(current)" class="hint">
+                {{ pendingText(current) }} · 请展开下方进度查看详情
               </div>
               <div v-if="error || current.Error" class="warn">
                 {{ error || current.Error }}
@@ -1413,11 +1558,16 @@ async function quit() {
                   <button
                     v-for="n in episodeNumbers"
                     :key="n"
-                    :disabled="busy || current.Episodes[n]?.Status !== 'done'"
+                    :disabled="
+                      busy ||
+                      (marking
+                        ? current.Episodes[n]?.Status !== 'done'
+                        : !playable(current.Episodes[n]))
+                    "
                     :class="{
                       seen: current.Episodes[n]?.Watched,
                       last: current.LastPlayed === n,
-                      ready: current.Episodes[n]?.Status === 'done',
+                      ready: playable(current.Episodes[n]),
                     }"
                     :title="episodeHint(current.Episodes[n])"
                     :aria-label="
@@ -1438,7 +1588,12 @@ async function quit() {
                   </button>
                 </div>
                 <p class="watch-caption" v-if="!marking">
-                  点击集数用默认播放器打开 · ✓ 已看完 · 灰色暂不可播
+                  {{
+                    data.server
+                      ? "点击集数在线播放"
+                      : "点击集数用默认播放器打开"
+                  }}
+                  · ✓ 已看完 · 灰色暂不可播
                 </p>
               </section>
               <button
@@ -1511,7 +1666,7 @@ async function quit() {
                   <p v-if="!eps(current).length">尚未加入下载队列</p>
                   <div class="item" v-for="ep in eps(current)" :key="ep.Num">
                     <button
-                      v-if="!demo && ep.Status === 'done'"
+                      v-if="!demo && playable(ep)"
                       :disabled="busy"
                       :aria-label="
                         current.ResolvedKind === 'movie'
@@ -1532,19 +1687,35 @@ async function quit() {
                         : String(ep.Num).padStart(2, "0")
                     }}</b>
                     <div class="grow">
-                      {{ ep.Title }}<small>{{ ep.Note || ep.Actual }}</small>
+                      {{ ep.Title
+                      }}<small>{{
+                        ep.CloudError ||
+                        ep.CleanupError ||
+                        (ep.Cleanup === "done"
+                          ? "已清理服务器源文件和 qB 任务"
+                          : ep.Cleanup === "pending"
+                            ? "等待清理服务器源文件"
+                            : ep.Note || ep.Actual)
+                      }}</small>
                     </div>
                     <small>{{
                       ep.Watched
                         ? "已看完"
                         : ep.Status === "done"
-                          ? "已下载"
+                          ? cloudText(ep) || "已下载"
                           : statuses[ep.Status]
                     }}</small><button
                       v-if="ep.Status === 'review'"
                       @click="action(current, 'retry', ep.Num)"
                     >
                       重试
+                    </button>
+                    <button
+                      v-if="ep.Cloud === 'failed'"
+                      @click="retryUpload(current.ID, ep.Num)"
+                      :disabled="busy"
+                    >
+                      重试上传
                     </button>
                   </div>
                 </details>
@@ -1583,6 +1754,38 @@ async function quit() {
         </n-drawer-content></n-drawer
       >
       <div v-if="toast" class="toast"><Check />{{ toast }}</div>
+      <Teleport to="body">
+        <dialog
+          v-if="playing"
+          class="web-player"
+          :ref="showPlayer"
+          @cancel.prevent="playing = undefined"
+          @click.self="playing = undefined"
+        >
+          <section>
+            <header>
+              <strong>{{ playing.title }}</strong><button
+                aria-label="关闭播放器"
+                @click="playing = undefined"
+              >
+                <X />
+              </button>
+            </header>
+            <video
+              :src="playing.url"
+              autoplay
+              playsinline
+              controls
+              preload="metadata"
+              @playing="onPlaying"
+              @error="videoError = true"
+            ></video>
+            <p v-if="videoError" role="alert">
+              视频加载失败，请检查网络和 OSS 文件，或重新登录。
+            </p>
+          </section>
+        </dialog>
+      </Teleport>
     </div>
   </n-config-provider>
 </template>

@@ -1,4 +1,7 @@
+param([ValidateSet('Desktop', 'Server', 'All')][string]$Target = 'Desktop')
 $ErrorActionPreference='Stop'
+$previousOS = $env:GOOS
+$previousArch = $env:GOARCH
 Push-Location $PSScriptRoot
 try {
     if(Test-Path '.tools\go\bin\go.exe') {
@@ -22,10 +25,26 @@ try {
         npm.cmd run build
         if($LASTEXITCODE){throw 'UI build failed'}
     } finally {Pop-Location}
-    go test -count=1 .
+    $env:GOOS='windows'
+    $env:GOARCH='amd64'
+    go test -count=1 ./...
     if($LASTEXITCODE){throw 'Tests failed'}
     New-Item -ItemType Directory -Path release -Force | Out-Null
-    go build -trimpath -ldflags="-s -w -H=windowsgui" -o release/AnimeTracker.exe .
-    if($LASTEXITCODE){throw 'Go build failed'}
-    Get-Item release/AnimeTracker.exe
-}finally{Pop-Location}
+    if ($Target -ne 'Server') {
+        go build -trimpath -ldflags="-s -w -H=windowsgui" -o release/AnimeTracker.exe ./cmd/desktop
+        if($LASTEXITCODE){throw 'Windows build failed'}
+        Get-Item release/AnimeTracker.exe
+    }
+    if ($Target -ne 'Desktop') {
+        $env:GOOS='linux'
+        go vet ./...
+        if($LASTEXITCODE){throw 'Linux vet failed'}
+        go build -trimpath -ldflags="-s -w" -o release/animetracker ./cmd/server
+        if($LASTEXITCODE){throw 'Linux build failed'}
+        Get-Item release/animetracker
+    }
+} finally {
+    $env:GOOS=$previousOS
+    $env:GOARCH=$previousArch
+    Pop-Location
+}
